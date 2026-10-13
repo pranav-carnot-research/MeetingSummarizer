@@ -1,6 +1,8 @@
+from services.speaker_utils import speaker_label
 import whisper
 import torchaudio
 import logging
+import re
 
 # Configure logging
 logger = logging.getLogger("audio-processor")
@@ -81,21 +83,41 @@ def preprocess_audio(audio_file: str) -> str:
         return audio_file
 
 def _transcribe_with_per_chunk_language_detection(
-    model, audio: np.ndarray, transcribe_options: Dict[str, Any], chunk_duration: int = 30, sample_rate: int = 16000
+    model, audio: np.ndarray, transcribe_options: Dict[str, Any], chunk_duration: int = 15, sample_rate: int = 16000
 ) -> Dict[str, Any]:
     """
-    Transcribe long audio in fixed-size chunks, re-detecting language for each chunk
+    Transcribe audio in pause-aligned chunks, re-detecting language for each chunk
     instead of once for the whole file. Whisper's high-level transcribe() only detects
     language from the first ~30s and then locks it in for the entire file, which breaks
     down on code-switched audio (e.g. Hindi + English in the same recording).
     """
+    # Re-detect at natural pauses so a Hindi turn does not lock the next English turn.
+    frame_size = max(1, int(sample_rate * 0.02))
+    pauses = []
+    silence_start = None
+    for offset in range(0, len(audio), frame_size):
+        frame = audio[offset:offset + frame_size]
+        silent = float(np.sqrt(np.mean(frame ** 2))) < 0.008
+        if silent and silence_start is None:
+            silence_start = offset
+        elif not silent and silence_start is not None:
+            if offset - silence_start >= sample_rate * 0.25:
+                pauses.append((silence_start + offset) // 2)
+            silence_start = None
     chunk_samples = int(chunk_duration * sample_rate)
     all_segments = []
     languages_detected = []
     next_id = 0
+    boundaries = [0]
+    while boundaries[-1] < len(audio):
+        start = boundaries[-1]
+        limit = min(start + chunk_samples, len(audio))
+        candidates = [p for p in pauses if start + 1.5 * sample_rate <= p <= limit]
+        end = candidates[0] if candidates else limit
+        boundaries.append(end)
 
-    for chunk_start_sample in range(0, len(audio), chunk_samples):
-        chunk = audio[chunk_start_sample:chunk_start_sample + chunk_samples]
+    for chunk_start_sample, chunk_end_sample in zip(boundaries, boundaries[1:]):
+        chunk = audio[chunk_start_sample:chunk_end_sample]
         if len(chunk) < sample_rate * 0.5:  # skip trailing slivers under 0.5s
             continue
 
@@ -106,7 +128,7 @@ def _transcribe_with_per_chunk_language_detection(
             chunk_result = model.transcribe(chunk_tensor, **transcribe_options)
         except Exception as e:
             logger.warning(f"Chunk at {chunk_offset_sec:.1f}s failed to transcribe: {e}")
-            continue
+            raise RuntimeError(f"Transcription failed at {chunk_offset_sec:.1f}s") from e
 
         chunk_lang = chunk_result.get('language')
         if chunk_lang:
@@ -150,7 +172,7 @@ def transcribe_audio(audio_file: str, language: Optional[str] = None) -> Dict[st
         language: Optional language code (e.g., 'hi' for Hindi, None for auto-detection)
     """
     # Use cached model if available to avoid reloading from disk
-    model_size = "small"
+    model_size = os.environ.get("WHISPER_MODEL", "small")
     if model_size not in _whisper_cache:
         logger.info(f"Loading Whisper model '{model_size}' from disk...")
         _whisper_cache[model_size] = whisper.load_model(model_size)
@@ -171,10 +193,11 @@ def transcribe_audio(audio_file: str, language: Optional[str] = None) -> Dict[st
         "beam_size": 5,                   # Deep beam search (5 beam width) instead of greedy decoding
         "best_of": 5,                     # Sample 5 candidate sequences
         "patience": 1.0,                  # Patience for beam search decoding
-        "temperature": 0.0,               # Single pass only — no retry cascade on low-confidence segments
+        "temperature": (0.0, 0.2, 0.4),   # Retry repetitive or low-probability decoding
+        "condition_on_previous_text": False,
+        "compression_ratio_threshold": 2.4,
         "suppress_tokens": [-1],          # Don't suppress any tokens
         "without_timestamps": False,      # Keep exact word timestamps
-        "initial_prompt": "This is a formal meeting transcript discussing technical project updates, action items, schedules, and metrics.",
         "fp16": False                     # Always use FP32 — FP16 on Tesla T4 causes incorrect language detection (English detected as Hindi)
     }
 
@@ -194,20 +217,13 @@ def transcribe_audio(audio_file: str, language: Optional[str] = None) -> Dict[st
         else:
             # Auto-detect mode: use per-chunk language detection for code-switched audio
             result = _transcribe_with_per_chunk_language_detection(
-                model, audio, transcribe_options, chunk_duration=30
+                model, audio, transcribe_options, chunk_duration=15
             )
             detected_language = result.get('language')
             logger.info(f"Transcribed with per-chunk auto-detected language(s): {result.get('languages_detected')}")
     except Exception as e:
         logger.error(f"Error in transcription: {str(e)}")
-        # Fallback to English if transcription fails
-        transcribe_options["language"] = "en"
-        try:
-            result = model.transcribe(audio, **transcribe_options)
-            logger.info("Falling back to English transcription")
-        except Exception as e2:
-            logger.error(f"Even fallback transcription failed: {str(e2)}")
-            raise RuntimeError(f"Failed to transcribe audio: {str(e2)}")
+        raise RuntimeError(f"Failed to transcribe audio: {e}") from e
 
     # Add the detected language to the result if it wasn't provided
     if not language and detected_language:
@@ -229,10 +245,9 @@ def transcribe_audio(audio_file: str, language: Optional[str] = None) -> Dict[st
         if "avg_logprob" in segment:
             # Convert log probability to confidence percentage (0-100)
             # logprob is negative, closer to 0 means higher confidence
-            # Typical values range from -1 (high confidence) to -5 (low confidence)
             logprob = segment["avg_logprob"]
-            # Scale to 0-100 range, with -1 or better mapping to ~90-100%
-            confidence = min(100, max(0, 100 + 20 * logprob))
+            # Model likelihood, not a calibrated probability of transcription accuracy.
+            confidence = min(100, max(0, 100 * np.exp(logprob)))
             segment_info["confidence"] = round(confidence, 2)
             segment_info["avg_logprob"] = logprob
         else:
@@ -268,13 +283,6 @@ def transcribe_audio(audio_file: str, language: Optional[str] = None) -> Dict[st
                         })
                 segment_info["tokens"] = token_details
 
-        # Method 3: If no probability data available, estimate from no_speech_prob
-        if segment_info["confidence"] is None and "no_speech_prob" in segment:
-            # Lower no_speech_prob means higher speech confidence
-            speech_conf = 100 * (1 - segment.get("no_speech_prob", 0))
-            segment_info["confidence"] = round(speech_conf, 2)
-            segment_info["no_speech_prob"] = segment.get("no_speech_prob", 0)
-
         # Final fallback: If we still don't have confidence, set a default
         if segment_info["confidence"] is None:
             segment_info["confidence"] = 50.0  # Default mid-range confidence
@@ -309,6 +317,22 @@ def transcribe_audio(audio_file: str, language: Optional[str] = None) -> Dict[st
                 words_with_confidence.append(word_info)
 
             segment_info["words"] = words_with_confidence
+
+        segment_info["model_confidence"] = (
+            None if segment_info.get("confidence_source") == "default" else segment_info["confidence"]
+        )
+        segment_info["review_reasons"] = []
+        # Repetition can be highly probable but wrong; flag it for review.
+        text = segment_info["text"]
+        repetitive = segment.get("compression_ratio", 0) > 2.4 or bool(
+            re.search(r"(.{1,40}?)\1{5,}", text)
+        )
+        if repetitive:
+            segment_info["review_reasons"].append("repetition")
+            segment_info["confidence"] = min(segment_info["confidence"], 40.0)
+            for word in segment_info.get("words", []):
+                word["confidence"] = min(word["confidence"], 40.0)
+                word["confidence_level"] = "low"
 
         # Add segment confidence categorization
         if segment_info["confidence"] >= 90:
@@ -638,6 +662,10 @@ def format_conversation(diarization_result, transcription_segments):
         elif "confidence_level" in segment:
             conversation_segment["confidence_level"] = segment["confidence_level"]
 
+        for key in ("model_confidence", "confidence_source", "review_reasons"):
+            if key in segment:
+                conversation_segment[key] = segment[key]
+
         # Store segment details
         conversation_segment["segments"] = [{
             "text": segment["text"].strip(),
@@ -650,6 +678,13 @@ def format_conversation(diarization_result, transcription_segments):
 
         conversation_data.append(conversation_segment)
 
+    # Cluster IDs are arbitrary; number speakers by their first transcript turn.
+    labels = {}
+    for segment in conversation_data:
+        raw = segment["speaker"]
+        if raw != "UNKNOWN":
+            labels.setdefault(raw, f"SPEAKER_{len(labels):02d}")
+            segment["speaker"] = labels[raw]
     return conversation_data
 
 def process_audio_file(audio_file_path: str, language: Optional[str] = None) -> Dict[str, Any]:
@@ -764,9 +799,9 @@ def process_audio_file(audio_file_path: str, language: Optional[str] = None) -> 
                 else:
                     confidence_indicator = "? "  # Question mark for low confidence
 
-                formatted_line = f"[{time_str}] {confidence_indicator}Speaker {seg['speaker']}: {seg['text']}"
+                formatted_line = f"[{time_str}] {confidence_indicator}{speaker_label(seg['speaker'])}: {seg['text']}"
             else:
-                formatted_line = f"[{time_str}] Speaker {seg['speaker']}: {seg['text']}"
+                formatted_line = f"[{time_str}] {speaker_label(seg['speaker'])}: {seg['text']}"
 
             formatted_transcript.append(formatted_line)
 
@@ -785,6 +820,9 @@ def process_audio_file(audio_file_path: str, language: Optional[str] = None) -> 
             'start_time_formatted': format_time(seg['start_time']),
             'end_time_formatted': format_time(seg['end_time']),
             'confidence': seg.get('confidence', None),
+            'model_confidence': seg.get('model_confidence'),
+            'confidence_source': seg.get('confidence_source'),
+            'review_reasons': seg.get('review_reasons', []),
             'confidence_level': seg.get('confidence_level', None),
             'words': seg.get('words', []),
             'segments': seg.get('segments', []),

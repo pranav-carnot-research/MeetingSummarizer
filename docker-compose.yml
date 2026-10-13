@@ -5,7 +5,7 @@ services:
   api:
     build: .
     ports:
-      - "8000:8000"
+      - "5000:8000"
     volumes:
       - meeting_data:/app/job_results
       - /home/gcpuser/.cache:/root/.cache

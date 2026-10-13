@@ -1,3 +1,4 @@
+from services.speaker_utils import group_contributions, normalize_speaker_summary
 from typing import Dict, List, Optional, Any, Callable
 import os
 import sys
@@ -169,26 +170,8 @@ def generate_speaker_summaries_multilingual(transcript, participants, language):
         # Create the output parser
         json_parser = create_output_parser()
         
-        # Group transcript segments by speaker
-        speaker_contributions = {}
-        
-        # Process the transcript to group text by speaker
-        for participant in participants:
-            # Create a pattern to match this speaker's lines
-            speaker_pattern = f"{participant}:"
-            
-            # Find all lines from this speaker
-            speaker_lines = []
-            for line in transcript.split('\n'):
-                if speaker_pattern in line:
-                    # Extract just the text (remove speaker prefix)
-                    text = line.split(speaker_pattern, 1)[1].strip()
-                    speaker_lines.append(text)
-            
-            # Store all this speaker's contributions
-            if speaker_lines:
-                speaker_contributions[participant] = '\n'.join(speaker_lines)
-        
+        speaker_contributions = group_contributions(transcript, participants)
+
         # Add robust error handling and fallbacks
         from tenacity import retry, stop_after_attempt, wait_fixed, retry_if_exception_type
         
@@ -250,7 +233,7 @@ def generate_speaker_summaries_multilingual(transcript, participants, language):
                 try:
                     # Try using our retry-enabled function
                     summary = generate_summary_with_retry(speaker, contributions, language_name)
-                    speaker_summaries[speaker] = summary
+                    speaker_summaries[speaker] = normalize_speaker_summary(summary, speaker)
                 except Exception as e:
                     logger.error(f"Error generating multilingual summary for {speaker}: {str(e)}")
                     

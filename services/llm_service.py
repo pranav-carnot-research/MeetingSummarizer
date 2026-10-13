@@ -27,8 +27,33 @@ def get_llm(temperature: float = 0, model_name: Optional[str] = None, purpose: s
         return get_ollama_llm(temperature, model_name, purpose)
     elif provider == "groq":
         return get_groq_llm(temperature, model_name)
+    elif provider == "gemini":
+        return get_gemini_llm(temperature, model_name)
     else:
         raise ValueError(f"Unsupported LLM provider: {provider}")
+
+def get_gemini_llm(temperature: float = 0, model_name: Optional[str] = None):
+    """Get a Gemini Developer API client using the local configured key."""
+    if not settings.GOOGLE_API_KEY or not settings.GOOGLE_API_KEY.strip():
+        raise ValueError("Set GOOGLE_API_KEY in your local .env file and restart the server to use Gemini.")
+    from langchain_google_genai import ChatGoogleGenerativeAI
+    import ssl
+    from httpx import TransportError
+
+    target_model = model_name or settings.GEMINI_MODEL
+    llm = ChatGoogleGenerativeAI(
+        model=target_model,
+        api_key=settings.GOOGLE_API_KEY,
+        vertexai=False,
+        temperature=None if target_model == "gemini-3.5-flash-lite" else temperature,
+        timeout=60,
+        max_retries=2,
+    )
+    # SDK status-code retries do not cover all interrupted TLS connections.
+    return llm.with_retry(
+        retry_if_exception_type=(TransportError, ssl.SSLError, ConnectionError, TimeoutError),
+        stop_after_attempt=2,
+    )
 
 def get_openai_llm(temperature: float = 0, model_name: Optional[str] = None):
     """Get an OpenAI LLM instance"""
@@ -47,9 +72,12 @@ def get_groq_llm(temperature: float = 0, model_name: Optional[str] = None):
     """Get a Groq LLM instance"""
     try:
         from langchain_groq import ChatGroq
+        target_model = model_name or settings.GROQ_MODEL
+        if not target_model or "llama-3.3-70b-versatile" in target_model:
+            target_model = "groq/compound-mini"
 
         return ChatGroq(
-            model=model_name or settings.GROQ_MODEL,
+            model=target_model,
             api_key=settings.GROQ_API_KEY,
             temperature=temperature
         )

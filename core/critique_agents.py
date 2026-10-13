@@ -63,14 +63,18 @@ def get_nli_model():
     """Lazily load and cache the local NLI model and tokenizer."""
     global _nli_tokenizer, _nli_model
     if _nli_model is None:
-        logger.info("Initializing local DeBERTa-v3-base NLI Model...")
-        import torch
-        from transformers import AutoTokenizer, AutoModelForSequenceClassification
-        device = "cuda" if torch.cuda.is_available() else "cpu"
-        model_name = "cross-encoder/nli-deberta-v3-base"
-        _nli_tokenizer = AutoTokenizer.from_pretrained(model_name)
-        _nli_model = AutoModelForSequenceClassification.from_pretrained(model_name).to(device)
-        _nli_model.eval()
+        try:
+            logger.info("Initializing local DeBERTa-v3-base NLI Model...")
+            import torch
+            from transformers import AutoTokenizer, AutoModelForSequenceClassification
+            device = "cuda" if torch.cuda.is_available() else "cpu"
+            model_name = "cross-encoder/nli-deberta-v3-base"
+            _nli_tokenizer = AutoTokenizer.from_pretrained(model_name)
+            _nli_model = AutoModelForSequenceClassification.from_pretrained(model_name).to(device)
+            _nli_model.eval()
+        except Exception as e:
+            logger.warning(f"Local NLI model initialization skipped or failed: {e}")
+            return None, None
     return _nli_tokenizer, _nli_model
 
 def decompose_claims(sentence: str) -> List[str]:
@@ -96,6 +100,39 @@ Return ONLY a JSON array of strings. Do not include markdown code blocks or expl
     except Exception as e:
         logger.warning(f"Error decomposing sentence: {e}. Falling back to original.")
         return [sentence]
+
+def decompose_claims_batch(sentences: List[str], batch_size: int = 20) -> List[List[str]]:
+    """Split statements into claims with one request per bounded batch."""
+    from langchain_core.output_parsers import JsonOutputParser
+    if batch_size < 1:
+        raise ValueError("batch_size must be positive")
+    result = []
+    for start in range(0, len(sentences), batch_size):
+        batch = sentences[start:start + batch_size]
+        fallback = [[sentence] for sentence in batch]
+        try:
+            prompt = ChatPromptTemplate.from_messages([
+                SystemMessage(content=(
+                    'Split each supplied statement into standalone atomic claims. '
+                    'Preserve names, negations, conditions and deadlines. '
+                    'Return ONLY a JSON object mapping each supplied numeric ID '
+                    'to a nonempty array of claim strings. Do not merge statements.'
+                )),
+                HumanMessage(content=json.dumps(dict(enumerate(batch)), ensure_ascii=False)),
+            ])
+            chain = prompt | get_llm(temperature=0.0, purpose="general") | JsonOutputParser()
+            parsed = chain.invoke({})
+            for index, original in enumerate(fallback):
+                claims = parsed.get(str(index)) if isinstance(parsed, dict) else None
+                valid = isinstance(claims, list) and claims and all(
+                    isinstance(claim, str) and claim.strip() for claim in claims
+                )
+                result.append(claims if valid else original)
+        except Exception as exc:
+            logger.warning("Batch claim decomposition failed; verifying original statements: %s", exc)
+            result.extend(fallback)
+    return result
+
 
 def get_best_segment(claim: str, transcript_lines: List[str], window_size: int = 5, step: int = 2) -> str:
     """Find the segment of raw transcript most lexically relevant to the claim."""
@@ -192,9 +229,8 @@ def create_nli_critique_node():
             transcript_lines = [line.strip() for line in transcript.split('\n') if line.strip()]
             nli_issues = []
             
-            for category, statement in all_statements:
-                # Decompose statement into claims
-                claims = decompose_claims(statement)
+            claim_groups = decompose_claims_batch([statement for _, statement in all_statements])
+            for (category, statement), claims in zip(all_statements, claim_groups):
                 
                 for claim in claims:
                     # Find matching transcript segment

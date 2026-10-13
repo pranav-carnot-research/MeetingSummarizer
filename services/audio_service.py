@@ -1,3 +1,4 @@
+from services.speaker_utils import speaker_label
 import whisper
 from pyannote.audio import Pipeline
 from pyannote.audio.pipelines.utils.hook import ProgressHook
@@ -195,9 +196,9 @@ def process_long_audio(
                 else:
                     confidence_indicator = "? "  # Question mark for low confidence
                 
-                formatted_line = f"[{time_str}] {confidence_indicator}Speaker {seg['speaker']}: {seg['text']}"
+                formatted_line = f"[{time_str}] {confidence_indicator}{speaker_label(seg['speaker'])}: {seg['text']}"
             else:
-                formatted_line = f"[{time_str}] Speaker {seg['speaker']}: {seg['text']}"
+                formatted_line = f"[{time_str}] {speaker_label(seg['speaker'])}: {seg['text']}"
                 
             formatted_transcript.append(formatted_line)
         

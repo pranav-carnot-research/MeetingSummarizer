@@ -592,17 +592,8 @@ Participants: {participants}
             
         except Exception as e:
             logger.error(f"Error in summarize_node: {str(e)}")
-            meeting_summary = MeetingSummary(
-                summary="Error generating summary",
-                key_points=["Unable to extract key points"],
-                decisions=[]
-            )
-            return {
-                **state,
-                "meeting_summary": meeting_summary,
-                "action_items": [],
-                "current_step": "extract_actions"
-            }
+            # Do not spend more model calls fact-checking an error placeholder.
+            raise RuntimeError("Meeting summary generation failed. Check the LLM connection and retry.") from e
     
     return summarize_node
 

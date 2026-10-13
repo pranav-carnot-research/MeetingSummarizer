@@ -3,6 +3,7 @@ import logging
 import json
 import re
 from config import settings
+from services.speaker_utils import group_contributions, normalize_speaker_summary
 
 def generate_speaker_summaries(transcript, participants, language=None):
     """
@@ -19,54 +20,10 @@ def generate_speaker_summaries(transcript, participants, language=None):
     # Initialize the LLM (single init)
     llm = get_llm(temperature=0, purpose="summarization")
     
-    # Normalize participants list
-    norm_participants = [str(p).strip() for p in participants if p and str(p).strip()]
-    if not norm_participants:
-        norm_participants = ["Speaker 1"]
+    speaker_contributions = group_contributions(transcript, participants)
 
-    speaker_contributions = {p: [] for p in norm_participants}
-    
-    # Process the transcript to group text by speaker using robust regex
-    for line in transcript.split('\n'):
-        line_str = line.strip()
-        if not line_str:
-            continue
-            
-        # Match pattern like: "[00:05] Speaker 1: Hello" or "Pranav: Hello" or "Speaker 1 (00:05): Hello"
-        match = re.search(r'^(?:\[.*?\]\s*)?([^:\(\)]+?)(?:\s*\(.*?\))?\s*:\s*(.*)$', line_str)
-        if match:
-            spk_raw = match.group(1).strip()
-            content = match.group(2).strip()
-            
-            matched_spk = None
-            for p in norm_participants:
-                if spk_raw.lower() == p.lower() or p.lower() in spk_raw.lower() or spk_raw.lower() in p.lower():
-                    matched_spk = p
-                    break
-            
-            if not matched_spk:
-                matched_spk = spk_raw
-                if matched_spk not in norm_participants:
-                    norm_participants.append(matched_spk)
-
-            if matched_spk not in speaker_contributions:
-                speaker_contributions[matched_spk] = []
-            if content:
-                speaker_contributions[matched_spk][0:0] = [] # Ensure list exists
-                speaker_contributions[matched_spk].append(content)
-
-    # Join lines for each speaker
-    contributions_map = {spk: "\n".join(lines) for spk, lines in speaker_contributions.items() if lines}
-    
-    # Fallback if regex matching produced no contributions: assign full transcript to first speaker
-    if not contributions_map and transcript.strip():
-        logging.warning("No line-by-line speaker prefix matched. Using fallback transcript assignment.")
-        contributions_map = {norm_participants[0]: transcript.strip()}
-
-    speaker_contributions = contributions_map
-    
     # Create prompt without XML tags that confuse smaller models
-    system_message = """You are a meeting analyst. Create a JSON summary for each speaker with these fields:
+    system_message = """You are a meeting analyst. Create one flat JSON object for the supplied speaker, without a speaker-name wrapper, with these fields:
 - key_contributions: List of 2-4 main points
 - action_items: List of tasks they agreed to
 - questions_raised: List of questions they asked
@@ -132,12 +89,8 @@ Contributions: {contributions}"""
                         "contributions": contributions
                     })
                 
-                # Validate required fields
-                required_fields = ["key_contributions", "action_items", "questions_raised", "brief_summary"]
-                for field in required_fields:
-                    if field not in summary:
-                        summary[field] = [] if field != "brief_summary" else "No summary available"
-                
+                summary = normalize_speaker_summary(summary, speaker)
+
                 speaker_summaries[speaker] = summary
                 
             except Exception as e:
