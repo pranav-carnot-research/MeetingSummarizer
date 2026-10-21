@@ -33,6 +33,8 @@ from services.text_service import extract_participants
 from services.summarization_service import summarize_meeting, summarize_long_meeting, generate_speaker_summaries
 from services.job_service import JobStatus, get_job_status, update_job_status, save_job_result
 from services.utils import format_time
+from services import smrs_service
+from services.smrs_service import smrs_state
 
 # Configure logging — single consolidated setup
 logging.basicConfig(
@@ -709,9 +711,152 @@ async def websocket_realtime_audio(websocket: WebSocket, language: Optional[str]
             except Exception:
                 pass
 
+# ── SMRS (Secure Meeting Recording System) Routes ────────────────────────────
+
+class SmrsKeyUploadResponse(BaseModel):
+    success: bool
+    message: str
+    key_name: Optional[str] = None
+
+class SmrsScanRequest(BaseModel):
+    ip: str
+    port: int = 22
+
+class SmrsConnectRequest(BaseModel):
+    ip: str
+    user: str = "kavach"
+    password: str
+    rec_dir: Optional[str] = None
+
+class SmrsAuthRequest(BaseModel):
+    ip: str = ""
+    user: str = "kavach"
+    password: str
+
+
+@app.post("/api/smrs/upload-key")
+async def smrs_upload_key(file: UploadFile = File(...)):
+    """Upload RSA private key (.pem) for decryption."""
+    content = await file.read()
+    try:
+        key_text = content.decode("utf-8")
+        # Basic validation — attempt to import
+        try:
+            from Crypto.PublicKey import RSA as _RSA
+        except ImportError:
+            from Cryptodome.PublicKey import RSA as _RSA
+        _RSA.import_key(key_text)
+        smrs_state.uploaded_key_content = key_text
+        smrs_state.uploaded_key_name = file.filename
+        return {"success": True, "message": f"Key '{file.filename}' uploaded successfully.", "key_name": file.filename}
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Invalid RSA key file: {str(e)}")
+
+
+@app.post("/api/smrs/scan-device")
+def smrs_scan_device(req: SmrsScanRequest):
+    """TCP port scan to detect a SMRS device."""
+    ip = req.ip.strip()
+    if not ip:
+        return {"detected": False, "ip": "", "port": req.port, "message": "No IP address provided."}
+    smrs_state.pi_ip = ip
+    smrs_state.connection_mode = "scan"
+    return smrs_service.scan_device_tcp(ip, req.port)
+
+
+@app.post("/api/smrs/connect-ssh")
+def smrs_connect_ssh(req: SmrsConnectRequest):
+    """SSH connect to device and store credentials for ingest."""
+    ip = req.ip.strip()
+    if not ip:
+        return {"success": False, "message": "IP address is required."}
+    return smrs_service.connect_ssh(ip, req.user.strip() or "kavach", req.password, req.rec_dir)
+
+
+@app.get("/api/smrs/ssh-status")
+def smrs_ssh_status():
+    """Return current SSH authentication state."""
+    return {
+        "authenticated": smrs_state.ssh_authenticated,
+        "ip": smrs_state.pi_ip,
+        "user": smrs_state.pi_user,
+        "has_key": smrs_state.uploaded_key_content is not None,
+        "key_name": smrs_state.uploaded_key_name,
+        "connection_mode": smrs_state.connection_mode,
+    }
+
+
+@app.post("/api/smrs/disconnect")
+def smrs_disconnect():
+    """Disconnect and reset SMRS device connection, clearing private key."""
+    return smrs_service.disconnect_device()
+
+
+@app.post("/api/smrs/clear-key")
+def smrs_clear_key():
+    """Clear uploaded RSA key from memory."""
+    return smrs_service.clear_uploaded_key()
+
+
+@app.post("/api/smrs/process-ingest")
+def smrs_process_ingest():
+    """Download, decrypt, and wipe .enc recordings from the connected device."""
+    result = smrs_service.run_ingest()
+    if not result["success"] and result.get("logs"):
+        first_error = result["logs"][0] if result["logs"] else "Unknown error"
+        if "not installed" in first_error or "not authenticated" in first_error or "No private key" in first_error:
+            raise HTTPException(status_code=400, detail=first_error)
+    return result
+
+
+@app.get("/api/smrs/audio-files")
+def smrs_list_audio_files():
+    """List all decrypted .wav files available for processing."""
+    return {"files": smrs_service.list_decrypted_files()}
+
+
+@app.get("/api/smrs/audio-files/{filename}")
+def smrs_get_audio_file(filename: str):
+    """Stream a specific decrypted audio file."""
+    file_path = smrs_service.DECRYPTED_OUTPUT_DIR / filename
+    if not file_path.exists() or not filename.endswith(".wav"):
+        raise HTTPException(status_code=404, detail="Audio file not found.")
+    return FileResponse(path=file_path, media_type="audio/wav", filename=filename)
+
+
+class SmrsLoadRequest(BaseModel):
+    filename: str
+    language: Optional[str] = None
+    is_long_recording: bool = False
+
+
+@app.post("/api/smrs/load-to-pipeline", response_model=JobResponse)
+async def smrs_load_to_pipeline(req: SmrsLoadRequest, background_tasks: BackgroundTasks):
+    """Load a decrypted SMRS .wav file directly into the Meeting Summarizer pipeline."""
+    file_path = smrs_service.DECRYPTED_OUTPUT_DIR / req.filename
+    if not file_path.exists():
+        raise HTTPException(status_code=404, detail=f"File '{req.filename}' not found in decrypted audio directory.")
+    if not req.filename.endswith(".wav"):
+        raise HTTPException(status_code=400, detail="Only .wav files are supported.")
+
+    job_id = str(uuid.uuid4())
+    update_job_status(job_id, JobStatus.PENDING, "SMRS audio received, starting transcription...")
+
+    background_tasks.add_task(
+        process_audio_background,
+        job_id,
+        str(file_path),
+        req.language,
+        req.is_long_recording,
+    )
+
+    return {"job_id": job_id, "status": "pending"}
+
+
 # Health check endpoint
 @app.get("/api/health")
 async def health_check():
+
     """Simple health check endpoint"""
     return {
         "status": "healthy", 

@@ -43,3 +43,7 @@ langdetect
 transformers
 torchvision
 sentencepiece  # required by the DeBERTa-v3 NLI tokenizer
+
+# SMRS — Secure Meeting Recording System (encryption/decryption + device ingest)
+paramiko>=3.4.0
+pycryptodome>=3.20.0

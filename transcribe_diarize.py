@@ -512,11 +512,11 @@ def main():
         "--model-dir",
         default=os.environ.get(
             "DIARIZATION_MODEL_PATH",
-            "/home/aniket/MeetingSummarizer/models/speaker-diarization-3.1",
+            str(Path(__file__).resolve().parent / "models" / "speaker-diarization-3.1"),
         ),
         help=(
             "Path to the local pyannote speaker-diarization-3.1 model directory. "
-            "Defaults to env var DIARIZATION_MODEL_PATH or MeetingSummarizer's models path."
+            "Defaults to env var DIARIZATION_MODEL_PATH or repo models path."
         ),
     )
     parser.add_argument(
