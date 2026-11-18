@@ -190,10 +190,10 @@ def transcribe_audio(audio_file: str, language: Optional[str] = None) -> Dict[st
     # Configure high-accuracy Whisper ASR transcription parameters
     transcribe_options = {
         "word_timestamps": True,          # Enable word-level timestamps & probabilities
-        "beam_size": 5,                   # Deep beam search (5 beam width) instead of greedy decoding
-        "best_of": 5,                     # Sample 5 candidate sequences
+        "beam_size": 1,                   # Greedy decoding for fast processing on CPU
+        "best_of": 1,                     # 1 candidate sequence
         "patience": 1.0,                  # Patience for beam search decoding
-        "temperature": (0.0, 0.2, 0.4),   # Retry repetitive or low-probability decoding
+        "temperature": 0.0,               # Deterministic greedy decoding
         "condition_on_previous_text": False,
         "compression_ratio_threshold": 2.4,
         "suppress_tokens": [-1],          # Don't suppress any tokens

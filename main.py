@@ -7,12 +7,13 @@ from pydantic import BaseModel, Field
 from typing import List, Dict, Optional, Any, Union
 import uuid
 import os
-os.environ["OMP_NUM_THREADS"] = "4"
-os.environ["MKL_NUM_THREADS"] = "4"
+cpu_cores = str(os.cpu_count() or 8)
+os.environ["OMP_NUM_THREADS"] = cpu_cores
+os.environ["MKL_NUM_THREADS"] = cpu_cores
 import torch
 try:
-    torch.set_num_threads(4)
-    torch.set_num_interop_threads(4)
+    torch.set_num_threads(int(cpu_cores))
+    torch.set_num_interop_threads(int(cpu_cores))
 except Exception:
     pass
 import re
@@ -146,6 +147,24 @@ def get_audio_duration_seconds(file_path: str) -> float:
 @app.get("/api/tiers")
 async def get_tier_config():
     """Get limits for Free Demo and Premium tiers"""
+    if settings.DISABLE_TIER_LIMITS:
+        return {
+            "free": {
+                "name": "Testing (No Limits)",
+                "max_duration_sec": None,
+                "max_size_mb": None,
+            },
+            "premium": {
+                "name": "Testing (No Limits)",
+                "max_duration_sec": None,
+                "max_size_mb": None,
+            },
+            "premiere": {
+                "name": "Testing (No Limits)",
+                "max_duration_sec": None,
+                "max_size_mb": None,
+            }
+        }
     return {
         "free": {
             "name": "Free Demo",
@@ -180,24 +199,27 @@ async def upload_audio(
     selected_tier = (tier or "free").lower().strip()
     is_free_tier = selected_tier == "free"
 
-    # Enforce strict restriction on Premium Tier (Payment gateway pending)
-    if not is_free_tier:
-        raise HTTPException(
-            status_code=403,
-            detail="Premium Tier audio processing is currently restricted as payment gateway integration is pending. Please stay within Free Demo limits (Max 5 minutes & 50 MB)."
-        )
+    # Only enforce restrictions if DISABLE_TIER_LIMITS is False
+    if not settings.DISABLE_TIER_LIMITS:
+        if not is_free_tier:
+            raise HTTPException(
+                status_code=403,
+                detail="Premium Tier audio processing is currently restricted as payment gateway integration is pending. Please stay within Free Demo limits (Max 5 minutes & 50 MB)."
+            )
 
-    max_size_mb = settings.FREE_TIER_MAX_SIZE_MB
-    max_duration_sec = settings.FREE_TIER_MAX_DURATION_SEC
-    max_size_bytes = max_size_mb * 1024 * 1024
+        max_size_mb = settings.FREE_TIER_MAX_SIZE_MB
+        max_duration_sec = settings.FREE_TIER_MAX_DURATION_SEC
+        max_size_bytes = max_size_mb * 1024 * 1024
 
-    content = await file.read()
-    if len(content) > max_size_bytes:
-        size_in_mb = len(content) / (1024 * 1024)
-        raise HTTPException(
-            status_code=400,
-            detail=f"File size ({size_in_mb:.1f} MB) exceeds Free Demo limit of {max_size_mb} MB. Premium tier uploads are currently restricted."
-        )
+        content = await file.read()
+        if len(content) > max_size_bytes:
+            size_in_mb = len(content) / (1024 * 1024)
+            raise HTTPException(
+                status_code=400,
+                detail=f"File size ({size_in_mb:.1f} MB) exceeds Free Demo limit of {max_size_mb} MB. Premium tier uploads are currently restricted."
+            )
+    else:
+        content = await file.read()
 
     # Save temporary file for duration check and processing
     audio_file_path = None
@@ -207,17 +229,19 @@ async def upload_audio(
             tmp.write(content)
             audio_file_path = tmp.name
 
-        # Check audio duration
-        duration_sec = get_audio_duration_seconds(audio_file_path)
-        if duration_sec > max_duration_sec:
-            if os.path.exists(audio_file_path):
-                os.unlink(audio_file_path)
-            duration_mins = duration_sec / 60.0
-            max_duration_mins = max_duration_sec / 60.0
-            raise HTTPException(
-                status_code=400,
-                detail=f"Audio duration ({duration_mins:.1f} mins) exceeds Free Demo limit of {max_duration_mins:.0f} mins. Premium tier uploads are currently restricted."
-            )
+        # Check audio duration only if tier limits are enabled
+        if not settings.DISABLE_TIER_LIMITS:
+            duration_sec = get_audio_duration_seconds(audio_file_path)
+            max_duration_sec = settings.FREE_TIER_MAX_DURATION_SEC
+            if duration_sec > max_duration_sec:
+                if os.path.exists(audio_file_path):
+                    os.unlink(audio_file_path)
+                duration_mins = duration_sec / 60.0
+                max_duration_mins = max_duration_sec / 60.0
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Audio duration ({duration_mins:.1f} mins) exceeds Free Demo limit of {max_duration_mins:.0f} mins."
+                )
 
         # Generate a unique job ID
         job_id = str(uuid.uuid4())

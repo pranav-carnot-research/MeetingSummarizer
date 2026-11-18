@@ -43,11 +43,14 @@ class Settings(BaseSettings):
     HUGGINGFACE_TOKEN: Optional[str] = None
     DIARIZATION_MODEL_PATH: str = "./models/speaker-diarization-3.1"
     
-    # Audio Tier Restrictions
-    FREE_TIER_MAX_DURATION_SEC: int = 300       # 5 minutes
-    FREE_TIER_MAX_SIZE_MB: int = 50            # 50 MB
-    PREMIUM_TIER_MAX_DURATION_SEC: int = 10800  # 180 minutes (3 hours)
-    PREMIUM_TIER_MAX_SIZE_MB: int = 500        # 500 MB
+    # Testing: Disable all size & duration limits
+    DISABLE_TIER_LIMITS: bool = True
+
+    # Audio Tier Restrictions (Extended for testing without limits)
+    FREE_TIER_MAX_DURATION_SEC: int = 86400     # 24 hours
+    FREE_TIER_MAX_SIZE_MB: int = 5000          # 5 GB
+    PREMIUM_TIER_MAX_DURATION_SEC: int = 86400  # 24 hours
+    PREMIUM_TIER_MAX_SIZE_MB: int = 5000       # 5 GB
 
     @property
     def PREMIERE_TIER_MAX_DURATION_SEC(self):
