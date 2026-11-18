@@ -32,7 +32,7 @@ from config import settings, get_settings
 from services.audio_service import process_audio_file, process_long_audio
 from services.text_service import extract_participants
 from services.summarization_service import summarize_meeting, summarize_long_meeting, generate_speaker_summaries
-from services.job_service import JobStatus, get_job_status, update_job_status, save_job_result
+from services.job_service import JobStatus, get_job_status, update_job_status, save_job_result, get_job_result
 from services.utils import format_time
 from services import smrs_service
 from services.smrs_service import smrs_state
@@ -190,6 +190,7 @@ async def upload_audio(
     file: UploadFile = File(...),
     language: Optional[str] = Form(None),
     is_long_recording: bool = Form(False),
+    fast_mode: bool = Form(False),
     tier: str = Form("free"),
     is_subscribed: bool = Form(False)
 ):
@@ -255,7 +256,8 @@ async def upload_audio(
             job_id,
             audio_file_path,
             language,
-            is_long_recording
+            is_long_recording,
+            fast_mode
         )
 
         return {"job_id": job_id, "status": "pending"}
@@ -270,7 +272,7 @@ async def upload_audio(
 # Background task to process audio
 # Updated process_audio_background function in main.py
 
-def process_audio_background(job_id: str, audio_path: str, language: Optional[str], is_long_recording: bool):
+def process_audio_background(job_id: str, audio_path: str, language: Optional[str], is_long_recording: bool, fast_mode: bool = False):
     """Process audio file in the background and update job status"""
     temp_files = []  # Track any temporary files we create
     
@@ -308,6 +310,22 @@ def process_audio_background(job_id: str, audio_path: str, language: Optional[st
             logger.info(f"Saved copy of processed audio to: {permanent_audio_path}")
         except Exception as e:
             logger.error(f"Failed to copy processed audio to recordings/ directory: {str(e)}")
+
+        # Instant Audio Cache Check: if identical audio was processed before, reuse instantly (<1s)
+        try:
+            from services.audio_cache import compute_file_hash, get_cached_job_id, register_cached_audio
+            audio_hash = compute_file_hash(audio_path_to_process)
+            cached_job_id = get_cached_job_id(audio_hash)
+            if cached_job_id and cached_job_id != job_id:
+                logger.info(f"Instant Audio Cache hit for MD5 {audio_hash}! Reusing job {cached_job_id}")
+                cached_res = get_job_result(cached_job_id)
+                if cached_res:
+                    save_job_result(job_id, cached_res)
+                    register_cached_audio(audio_hash, job_id)
+                    update_job_status(job_id, JobStatus.COMPLETED, "Completed instantly from audio cache", progress=100)
+                    return
+        except Exception as cache_err:
+            logger.warning(f"Audio cache check failed: {cache_err}")
         
         # Check if we should use long processing or standard processing
         is_short_audio = False
@@ -342,8 +360,9 @@ def process_audio_background(job_id: str, audio_path: str, language: Optional[st
             result = process_long_audio(audio_path_to_process, language=language, progress_callback=progress_callback)
         else:
             # Process standard audio
+            skip_diar = fast_mode or os.getenv("FAST_MODE", "false").lower() == "true"
             update_job_status(job_id, JobStatus.PROCESSING, "Transcribing speech & identifying speakers with AI...", progress=25)
-            result = process_audio_file(audio_path_to_process, language=language)
+            result = process_audio_file(audio_path_to_process, language=language, skip_diarization=skip_diar)
             update_job_status(job_id, JobStatus.PROCESSING, "Finalizing transcript & speaker segments", progress=90)
         
         # Verify we got results - sanity check
@@ -387,6 +406,11 @@ def process_audio_background(job_id: str, audio_path: str, language: Optional[st
 
             # Ensure all result fields are preserved
             save_job_result(job_id, result)
+            try:
+                from services.audio_cache import compute_file_hash, register_cached_audio
+                register_cached_audio(compute_file_hash(audio_path_to_process), job_id)
+            except Exception as reg_err:
+                logger.warning(f"Failed to register in audio cache: {reg_err}")
             update_job_status(job_id, JobStatus.COMPLETED, "Audio processing complete", progress=100)
         else:
             logger.error("No result received from audio processing")

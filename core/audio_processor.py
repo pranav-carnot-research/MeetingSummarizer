@@ -638,6 +638,8 @@ def format_conversation(diarization_result, transcription_segments):
         # Default to first speaker if no match
         if assigned_speaker is None and speaker_map:
             assigned_speaker = speaker_map[0][2]
+        elif assigned_speaker is None:
+            assigned_speaker = "SPEAKER_00"
 
         # Create conversation segment for this transcription segment
         conversation_segment = {
@@ -687,7 +689,7 @@ def format_conversation(diarization_result, transcription_segments):
             segment["speaker"] = labels[raw]
     return conversation_data
 
-def process_audio_file(audio_file_path: str, language: Optional[str] = None) -> Dict[str, Any]:
+def process_audio_file(audio_file_path: str, language: Optional[str] = None, skip_diarization: bool = False) -> Dict[str, Any]:
     """
     Process audio file to extract transcript with speaker identification and confidence scores
 
@@ -762,10 +764,15 @@ def process_audio_file(audio_file_path: str, language: Optional[str] = None) -> 
                 # Keep auto-detect in this case
 
         # Diarize with timing
-        logger.info(f"Diarizing audio file {audio_file_path}")
-        step_start = time.time()
-        diarization_result = diarize_audio(audio_file_path)
-        metrics['step_times']['diarization'] = time.time() - step_start
+        if not skip_diarization:
+            logger.info(f"Diarizing audio file {audio_file_path}")
+            step_start = time.time()
+            diarization_result = diarize_audio(audio_file_path)
+            metrics['step_times']['diarization'] = time.time() - step_start
+        else:
+            logger.info(f"Fast Mode active: Skipping Pyannote diarization for {audio_file_path}")
+            diarization_result = []
+            metrics['step_times']['diarization'] = 0.0
 
         # Store raw Whisper transcription (before diarization merge) for UI display
         metrics['raw_transcription'] = [{
