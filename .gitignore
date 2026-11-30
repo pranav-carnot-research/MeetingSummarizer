@@ -32,3 +32,9 @@ unit_testing_report.md
 
 # Frontend UI folder (managed in separate repository)
 meeting-summariser-ui/
+# Local recordings and OS metadata
+recordings/
+.DS_Store
+.env.*
+!.env.example
+!.env.dev

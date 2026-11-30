@@ -86,6 +86,8 @@ class ProcessRequest(BaseModel):
     transcript: str
     participants: Union[List[str], str] = ["Speaker 0", "Speaker 1"]
     language: Optional[str] = None
+    summary_language: Optional[str] = None
+    detected_audio_language: Optional[str] = None
     is_long_recording: bool = False
     additional_context: Optional[str] = None  # New field for meeting context
 
@@ -499,6 +501,17 @@ async def summarize(background_tasks: BackgroundTasks, request: ProcessRequest):
     - Generates a summary with key points, decisions, and action items
     - Returns a job ID that can be used to check progress
     """
+    language = request.language
+    if request.summary_language is not None or request.detected_audio_language is not None:
+        from services.language_policy import resolve_summary_language
+        try:
+            language = resolve_summary_language(
+                request.transcript, request.summary_language,
+                request.detected_audio_language, request.language,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
     # Generate a unique job ID
     job_id = str(uuid.uuid4())
     
@@ -511,7 +524,7 @@ async def summarize(background_tasks: BackgroundTasks, request: ProcessRequest):
         job_id,
         request.transcript,
         request.participants,
-        request.language,
+        language,
         request.is_long_recording,
         request.additional_context
     )

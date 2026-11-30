@@ -1,118 +1,80 @@
-# Meeting Summarizer (100% Local AI Pipeline)
+# Meeting Summarizer
 
-A robust, fully on-premise AI pipeline that transcribes audio, identifies distinct speakers (diarization), and generates concise summaries and actionable items using entirely local models. No cloud APIs, no data leaving your machine!
+FastAPI backend and React UI for transcription, speaker diarization, and meeting summaries. Whisper and Pyannote process audio locally. Summarization uses the configured provider (Gemini, Groq, or local Ollama); cloud providers receive transcript content.
 
-## Core Architecture
+## Pull both repositories
 
-The application is built on a 4-stage pipeline that ensures maximum privacy and capability:
+Run these from your existing backend checkout. Commit or stash any target-machine changes before pulling.
 
-1. **Audio Pre-processing (`services/audio_converter.py`)**
-   - Automatically detects formats (WAV, MP3, M4A, WEBM, OGG, FLAC).
-   - Uses `ffmpeg` to standardize everything to `16kHz Mono WAV` format, which is strictly required by the downstream AI models.
-
-2. **Transcription (`core/audio_processor.py`)**
-   - **Model:** Local OpenAI Whisper (`medium` model).
-   - Converts raw audio waveforms into text with word-level timestamps and confidence scores.
-
-3. **Speaker Diarization (`core/audio_processor.py`)**
-   - **Model:** Pyannote Audio (`pyannote/speaker-diarization-3.1`).
-   - Analyzes acoustic voice fingerprints (pitch, resonance) to detect *who* is speaking *when*. It groups the voice segments and labels them (e.g., Speaker 0, Speaker 1) without needing facial recognition.
-   - The timelines from Whisper and Pyannote are merged to create a perfectly aligned transcript.
-
-4. **Summarization & Action Extraction (`core/lg.py`)**
-   - **Model:** Mistral (via local Ollama).
-   - **Orchestration:** LangGraph state machine.
-   - The LLM reads the beautifully formatted transcript (`[00:01:23] Speaker 0: Let's launch on Friday.`) and generates a structured JSON payload containing the overall summary, key decisions, and assigned action items.
-
----
-
-##  Handling Long Recordings (>15 Minutes)
-
-LLMs have restricted "context windows" and Whisper can suffer from memory exhaustion or hallucination loops on extremely long audio files. To solve this, the app uses a **Hierarchical Map-Reduce** strategy (`core/long_recording_processor.py`):
-
-1. **Audio Slicing:** The `pydub` library physically cuts the massive audio file into manageable **10-minute chunks**.
-2. **Context Overlaps:** It adds a **15-second overlap** between chunks so that if someone is mid-sentence at the 10-minute mark, their word isn't severed in half.
-3. **Sequential Processing:** It runs Whisper and Pyannote on each 10-minute chunk individually, stitching the final text and timestamps back together.
-4. **Hierarchical Summarization:** The text is passed back in blocks. Mistral writes a "mini-summary" for each 10-minute block. Finally, all the mini-summaries are concatenated, and Mistral reads that document to write the "Master Summary" and final Action List.
-
----
-
-## 🌍 Multilingual Support
-
-The Whisper `medium` model is highly capable of understanding and transcribing non-English languages. 
-
-The UI explicitly supports selecting the following languages to optimize accuracy (by providing Whisper with a strict language hint):
-- **English** (`en`)
-- **Hindi** (`hi`)
-- **Spanish** (`es`)
-- **French** (`fr`)
-- **German** (`de`)
-- **Chinese** (`zh`)
-- **Japanese** (`ja`)
-- **Russian** (`ru`)
-- **Arabic** (`ar`)
-
-**Auto-Detect:** If you select "Auto-detect", Whisper analyzes the first 30 seconds of audio to detect the language automatically. It supports over 90 languages out-of-the-box.
-
----
-
-## 🚀 Setup & Installation
-
-### Prerequisites
-<<<<<<< HEAD
-
-- Python 3.9+
-- An OpenAI API key (for GPT-4o access)
-
-### Download speaker diarization models
-```
-# run this ONCE with your HF token
-from huggingface_hub import snapshot_download
-
-HF_TOKEN = "your_hf_token_here"  # Needed for one-time download
-
-print("Downloading speaker-diarization-3.1...")
-snapshot_download(
-    "pyannote/speaker-diarization-3.1",
-    token=HF_TOKEN,
-    local_dir="./models/speaker-diarization-3.1"
-)
-
-print("Downloading segmentation-3.0...")
-snapshot_download(
-    "pyannote/segmentation-3.0",
-    token=HF_TOKEN,
-    local_dir="./models/segmentation-3.0"
-)
-
-print("All models downloaded.")
-```
-### Installation
-
-1. Clone this repository
-2. Install dependencies:
-
-1. **Ollama:** Must be installed and running locally.
-   ```bash
-   ollama pull mistral
-   ollama serve
-   ```
-2. **FFmpeg:** Must be installed on your system for audio conversion.
-   ```bash
-   # macOS
-   brew install ffmpeg
-   ```
-3. **HuggingFace Token:** Pyannote requires a free HuggingFace access token.
-   ```bash
-   export HUGGINGFACE_TOKEN="your_token_here"
-   ```
-
-### Running the App
 ```bash
-pip install -r requirements.txt
-streamlit run app.py
+git fetch origin
+git checkout feature/remove-tier-limits
+git pull --ff-only origin feature/remove-tier-limits
 ```
 
-Navigate to `http://localhost:8502` to start uploading your meeting recordings!
+The frontend is a separate repository, ignored by the backend repository. For a new frontend checkout:
 
+```bash
+git clone --branch testing_meeting_sumamriser https://github.com/pavan-carnot/meeting-summariser-ui.git meeting-summariser-ui
+```
 
+If the frontend directory already exists:
+
+```bash
+git -C meeting-summariser-ui fetch origin
+git -C meeting-summariser-ui checkout testing_meeting_sumamriser
+git -C meeting-summariser-ui pull --ff-only origin testing_meeting_sumamriser
+```
+
+## Python environment
+
+Use Python 3.11+ and install FFmpeg plus the system audio libraries. On Ubuntu:
+
+```bash
+sudo apt-get update
+sudo apt-get install -y ffmpeg libsndfile1 libportaudio2 python3-venv build-essential
+python3 -m venv venv
+source venv/bin/activate
+python -m pip install --upgrade pip
+```
+
+Install a matching torch/torchaudio/torchvision set appropriate for the target's hardware first, then:
+
+```bash
+python -m pip install -r requirements.txt
+python -m pip check
+python -c 'import torch; print(torch.__version__); print("CUDA available:", torch.cuda.is_available())'
+```
+
+For Jetson Thor, use NVIDIA's compatible JetPack/PyTorch environment; do not use the repository's generic CUDA Docker setup as a Jetson installation recipe. This repository does not yet lock a tested Thor dependency set. A successful dependency check does not verify model inference or binary compatibility.
+
+## Configuration
+
+If `.env` does not exist, copy `.env.example` to `.env`. Set your own Gemini API key and an available model, or select another provider. Never commit credentials. For Ollama, run the local service and pull `mistral` first. Keep the Hugging Face token available for gated model downloads and accept the applicable model terms.
+
+Model files under `models/` are required for diarization. The pipeline configuration also references a Hugging Face embedding model. Whisper, embedding, and NLI weights may download on first use. Run from the repository root so relative paths resolve.
+
+## Build and run on Thor
+
+Install Node.js/npm, then build the frontend for same-origin API access:
+
+```bash
+cd meeting-summariser-ui
+npm ci
+VITE_API_URL= npm run build
+cd ..
+source venv/bin/activate
+python -m uvicorn main:app --host 0.0.0.0 --port 8000 --workers 1
+```
+
+Open `http://<thor-host>:8000`. Check `http://<thor-host>:8000/api/health`. Start with a short audio upload to verify transcription, diarization, and summarization on the actual hardware. The health endpoint only checks the web server. Browser microphone recording requires HTTPS or localhost; SSH port forwarding to localhost is suitable for remote development.
+
+One worker avoids duplicating large model instances and splitting in-memory recording state. Tier limits are intentionally disabled on these testing branches. The service has no authentication; use a trusted network or SSH tunnel.
+
+For frontend development, keep the backend running and use `VITE_API_URL= npm run dev` in the frontend directory, then open localhost:5173.
+
+`app.py` is an alternative Streamlit interface with additional dependencies, not the entry point above. Existing Docker files target a generic NVIDIA server and have not been validated on Thor.
+
+## Repository contents
+
+`main.py`, `config.py`, `core/`, `services/`, `models/`, `static/`, and `templates/` support the backend. `recordings/` and `job_results/` contain runtime data. Reports, presentations, benchmarks, demo assets, and experimental scripts are not needed to start the application. Keep recordings and credentials out of new commits.
