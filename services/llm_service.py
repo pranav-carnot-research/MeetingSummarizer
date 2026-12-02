@@ -29,8 +29,32 @@ def get_llm(temperature: float = 0, model_name: Optional[str] = None, purpose: s
         return get_groq_llm(temperature, model_name)
     elif provider == "gemini":
         return get_gemini_llm(temperature, model_name)
+    elif provider == "nvidia":
+        return get_nvidia_llm(temperature, model_name)
     else:
         raise ValueError(f"Unsupported LLM provider: {provider}")
+
+def get_nvidia_llm(temperature: float = 0, model_name: Optional[str] = None):
+    """Get an NVIDIA NIM OpenAI-compatible LLM client."""
+    if not settings.NVIDIA_API_KEY or not settings.NVIDIA_API_KEY.strip():
+        raise ValueError("Set NVIDIA_API_KEY in your local .env file and restart the server to use NVIDIA.")
+    from langchain_openai import ChatOpenAI
+    import ssl
+    from httpx import TransportError
+
+    target_model = model_name or settings.NVIDIA_MODEL
+    llm = ChatOpenAI(
+        base_url=settings.NVIDIA_API_BASE,
+        api_key=settings.NVIDIA_API_KEY,
+        model=target_model,
+        temperature=temperature,
+        timeout=60,
+        max_retries=2,
+    )
+    return llm.with_retry(
+        retry_if_exception_type=(TransportError, ssl.SSLError, ConnectionError, TimeoutError),
+        stop_after_attempt=2,
+    )
 
 def get_gemini_llm(temperature: float = 0, model_name: Optional[str] = None):
     """Get a Gemini Developer API client using the local configured key."""

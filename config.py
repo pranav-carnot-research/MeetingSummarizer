@@ -21,8 +21,13 @@ class Settings(BaseSettings):
     GOOGLE_API_KEY: Optional[str] = None
     GEMINI_MODEL: str = "gemini-3.5-flash-lite"
 
+    # NVIDIA NIM Configuration (OpenAI-compatible)
+    NVIDIA_API_KEY: Optional[str] = None
+    NVIDIA_MODEL: str = "nvidia/nemotron-3.5-lightning-30b-a3b"
+    NVIDIA_API_BASE: str = "https://integrate.api.nvidia.com/v1"
+
     # LLM Configuration
-    LLM_PROVIDER: str = "ollama"  # Options: "openai", "ollama", "groq", "gemini"
+    LLM_PROVIDER: str = "ollama"  # Options: "openai", "ollama", "groq", "gemini", "nvidia"
 
     # Ollama Configuration
     OLLAMA_API_BASE: str = "http://localhost:11434"
@@ -43,11 +48,14 @@ class Settings(BaseSettings):
     HUGGINGFACE_TOKEN: Optional[str] = None
     DIARIZATION_MODEL_PATH: str = "./models/speaker-diarization-3.1"
     
-    # Audio Tier Restrictions
-    FREE_TIER_MAX_DURATION_SEC: int = 300       # 5 minutes
-    FREE_TIER_MAX_SIZE_MB: int = 50            # 50 MB
-    PREMIUM_TIER_MAX_DURATION_SEC: int = 10800  # 180 minutes (3 hours)
-    PREMIUM_TIER_MAX_SIZE_MB: int = 500        # 500 MB
+    # Testing: Disable all free-trial, size & duration limits
+    DISABLE_TIER_LIMITS: bool = True
+
+    # Audio Tier Restrictions (unbounded for full testing)
+    FREE_TIER_MAX_DURATION_SEC: int = 864000    # 240 hours
+    FREE_TIER_MAX_SIZE_MB: int = 10240          # 10 GB
+    PREMIUM_TIER_MAX_DURATION_SEC: int = 864000 # 240 hours
+    PREMIUM_TIER_MAX_SIZE_MB: int = 10240       # 10 GB
 
     @property
     def PREMIERE_TIER_MAX_DURATION_SEC(self):
@@ -82,8 +90,8 @@ class Settings(BaseSettings):
 
     @validator("LLM_PROVIDER")
     def validate_llm_provider(cls, v, values):
-        if v not in ["openai", "ollama", "groq", "gemini"]:
-            raise ValueError(f"LLM_PROVIDER must be 'openai', 'ollama', 'groq', or 'gemini', got {v}")
+        if v not in ["openai", "ollama", "groq", "gemini", "nvidia"]:
+            raise ValueError(f"LLM_PROVIDER must be 'openai', 'ollama', 'groq', 'gemini', or 'nvidia', got {v}")
 
         # If using OpenAI, validate API key
         if v == "openai" and not values.get("OPENAI_API_KEY"):
@@ -95,6 +103,12 @@ class Settings(BaseSettings):
         if v == "groq" and not values.get("GROQ_API_KEY"):
             raise ValueError(
                 "GROQ_API_KEY environment variable is required when LLM_PROVIDER is 'groq'"
+            )
+
+        # If using NVIDIA NIM, validate API key
+        if v == "nvidia" and not values.get("NVIDIA_API_KEY"):
+            raise ValueError(
+                "NVIDIA_API_KEY environment variable is required when LLM_PROVIDER is 'nvidia'"
             )
 
         return v

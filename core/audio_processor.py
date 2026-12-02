@@ -433,7 +433,9 @@ def diarize_audio(audio_file: str) -> Any:
             with torch.serialization.safe_globals([]):
                 pipeline = Pipeline.from_pretrained(config_path)
 
-            pipeline.to(torch.device("cuda" if torch.cuda.is_available() else "cpu"))
+            device = torch.device("mps" if torch.backends.mps.is_available() else ("cuda" if torch.cuda.is_available() else "cpu"))
+            logger.info(f"Moving Pyannote diarization pipeline to device: {device}")
+            pipeline.to(device)
             _pyannote_cache[cache_key] = pipeline
         else:
             logger.info("Using cached diarization pipeline")
